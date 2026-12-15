@@ -1,0 +1,7 @@
+# Point clangd at Emscripten's headers without needing --query-driver.
+CompileFlags:
+  Add:
+    - --target=wasm32-unknown-emscripten
+    - --sysroot=/usr/share/emscripten/cache/sysroot
+  Remove:
+    - -fdiagnostics-color=*
