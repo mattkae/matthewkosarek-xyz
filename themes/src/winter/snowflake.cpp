@@ -5,6 +5,7 @@
 #include "../shader.h"
 #include "../shaders/snowflake_vert.h"
 #include "../shaders/snowflake_frag.h"
+#include <cmath>
 #include <cstdio>
 
 /*
@@ -21,9 +22,15 @@ const Vector2 SCALE_RANGE = Vector2(16.f, 48.f);
 const Vector2 VELOCITY_RANGE_X = Vector2(-10.f, 10.f);
 const Vector2 VELOCITY_RANGE_Y = Vector2(-100.f, -85.f);
 const Vector2 ROTATION_VELOCITY_RANGE = Vector2(-PI / 8.f, PI / 8.f);
-const Vector2 WIND_VELOCITY_RANGE_X = Vector2(-3.f, 3.f);
-const Vector2 WIND_VELOCITY_RANGE_Y = Vector2(3.f, 10.f);
 const f32 GRAVITY = 5.f;
+
+// Pointer interaction
+const f32 POINTER_RADIUS = 120.f;               // Flakes within this many pixels of the pointer get pushed
+const f32 POINTER_PUSH_STRENGTH = 12.f;         // How quickly a flake picks up the pointer's velocity (1/s)
+const f32 POINTER_VELOCITY_SMOOTHING = 20.f;    // Smoothing rate for the pointer velocity (1/s)
+const f32 POINTER_MAX_SPEED = 2500.f;           // Clamp on pointer speed (px/s), guards against jumps
+const f32 POINTER_MIN_SPEED = 5.f;              // Below this speed (px/s) the pointer does not push
+const f32 PUSH_DECAY = 1.5f;                    // Rate at which pushed flakes return to their natural fall (1/s)
 
 inline void initFlake(SnowflakeParticleRenderer* renderer, SnowflakeUpdateData* ud) {
     ud->scale = randomFloatBetween(SCALE_RANGE.x, SCALE_RANGE.y);
@@ -34,6 +41,7 @@ inline void initFlake(SnowflakeParticleRenderer* renderer, SnowflakeUpdateData* 
 	f32 velocityY = VELOCITY_RANGE_Y.x + (VELOCITY_RANGE_Y.y - VELOCITY_RANGE_Y.x) * (0.5f + sizeRatio * 0.5f);
 
 	ud->velocity = Vector2(randomFloatBetween(VELOCITY_RANGE_X.x, VELOCITY_RANGE_X.y), velocityY);
+	ud->pushVelocity = Vector2();
 	ud->position = Vector2(randomFloatBetween(0, renderer->xMax), randomFloatBetween(renderer->yMax, 4 * renderer->yMax));
     ud->rotateVelocity = randomFloatBetween(ROTATION_VELOCITY_RANGE.x, ROTATION_VELOCITY_RANGE.y);
     ud->rotation = 0.f;
@@ -120,25 +128,107 @@ inline void resetFlake(SnowflakeParticleRenderer* renderer, SnowflakeUpdateData*
 	f32 velocityY = VELOCITY_RANGE_Y.x + (VELOCITY_RANGE_Y.y - VELOCITY_RANGE_Y.x) * (0.5f + sizeRatio * 0.5f);
 
     ud->velocity = Vector2(randomFloatBetween(VELOCITY_RANGE_X.x, VELOCITY_RANGE_X.y), velocityY);
+    ud->pushVelocity = Vector2();
     ud->rotation = 0;
+}
+
+/**
+   Push the flake along the direction the pointer is moving. The flake's push
+   velocity is pulled towards the pointer's velocity, scaled by how close the
+   flake is to the pointer. Only the component along the pointer's direction
+   is ever increased, so a pointer never slows down a flake.
+ */
+inline void pushFlake(SnowflakeParticleRenderer* renderer, SnowflakeUpdateData* ud, f32 dtSeconds) {
+    Vector2 pointerVelocity = renderer->pointer.velocity;
+    f32 pointerSpeed = pointerVelocity.length();
+    if (pointerSpeed < POINTER_MIN_SPEED) {
+        return;
+    }
+
+    Vector2 toFlake = ud->position - renderer->pointer.position;
+    f32 radius = POINTER_RADIUS + ud->scale * 0.5f;
+    f32 distance = toFlake.length();
+    if (distance >= radius) {
+        return;
+    }
+
+    f32 falloff = 1.f - distance / radius;
+    falloff *= falloff;
+
+    Vector2 direction = pointerVelocity / pointerSpeed;
+    f32 alongSpeed = ud->pushVelocity.dot(direction);
+    if (alongSpeed >= pointerSpeed) {
+        return;
+    }
+
+    f32 t = POINTER_PUSH_STRENGTH * falloff * dtSeconds;
+    if (t > 1.f) t = 1.f;
+    ud->pushVelocity += direction * ((pointerSpeed - alongSpeed) * t);
 }
 
 inline void updateFlake(SnowflakeParticleRenderer* renderer, SnowflakeUpdateData* ud, i32 s, f32 dtSeconds) {
     ud->velocity = ud->velocity + Vector2(0, -(GRAVITY * dtSeconds));
-	//if (addWind) ud->velocity += renderer->windSpeed;
-	ud->position += ud->velocity * dtSeconds;
+
+    if (renderer->pointer.hasPosition) {
+        pushFlake(renderer, ud, dtSeconds);
+    }
+    ud->pushVelocity = ud->pushVelocity * expf(-PUSH_DECAY * dtSeconds);
+
+	ud->position += (ud->velocity + ud->pushVelocity) * dtSeconds;
     ud->rotation += ud->rotateVelocity * dtSeconds;
+
+    // Wrap flakes that get pushed off the sides of the screen
+    if (ud->position.x < -ud->scale) {
+        ud->position.x += renderer->xMax + 2.f * ud->scale;
+    } else if (ud->position.x > renderer->xMax + ud->scale) {
+        ud->position.x -= renderer->xMax + 2.f * ud->scale;
+    }
 
     if (ud->position.y <= -ud->scale) {
         resetFlake(renderer, ud);
     }
 }
 
+void SnowflakeParticleRenderer::setPointerPosition(f32 x, f32 y, bool reset) {
+    pointer.position = Vector2(x, y);
+    pointer.hasPosition = true;
+    if (reset) {
+        // A new pointer (e.g. a fresh touch) should not register as movement
+        // from wherever the last one was.
+        pointer.hasPrevPosition = false;
+        pointer.velocity = Vector2();
+    }
+}
+
+void SnowflakeParticleRenderer::updatePointer(f32 dtSeconds) {
+    if (!pointer.hasPosition) {
+        return;
+    }
+
+    Vector2 rawVelocity;
+    if (pointer.hasPrevPosition) {
+        rawVelocity = (pointer.position - pointer.prevPosition) / dtSeconds;
+    }
+    pointer.prevPosition = pointer.position;
+    pointer.hasPrevPosition = true;
+
+    // Pointer events don't line up with frames, so smooth the velocity
+    // to avoid jitter between frames with and without movement.
+    f32 alpha = 1.f - expf(-POINTER_VELOCITY_SMOOTHING * dtSeconds);
+    pointer.velocity += (rawVelocity - pointer.velocity) * alpha;
+
+    f32 speed = pointer.velocity.length();
+    if (speed > POINTER_MAX_SPEED) {
+        pointer.velocity = pointer.velocity * (POINTER_MAX_SPEED / speed);
+    }
+}
+
 void SnowflakeParticleRenderer::update(f32 dtSeconds) {
-	timeUntilNextWindSeconds -= dtSeconds;
-	if (timeUntilNextWindSeconds < 0) {
-		timeUntilNextWindSeconds = randomFloatBetween(2.5f, 10.f);
-	}
+    if (dtSeconds <= 0.f) {
+        return;
+    }
+
+    updatePointer(dtSeconds);
 
     for (i32 s = 0; s < numSnowflakes; s++) {
         SnowflakeUpdateData* ud = &updateData[s];

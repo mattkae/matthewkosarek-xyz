@@ -55,7 +55,6 @@ sources = files(
   # Winter theme
   'src/winter/winter_theme.cpp',
   'src/winter/snowflake.cpp',
-  'src/winter/windfield.cpp',
 
   # Spring theme
   'src/spring/spring_theme.cpp',

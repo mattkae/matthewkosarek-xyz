@@ -4,14 +4,12 @@
 #include "../types.h"
 #include "../mathlib.h"
 #include "../list.h"
-#include "windfield.hpp"
 
 struct Renderer2d;
 struct Vertex2D;
 
 struct SnowflakeLoadParameters {
 	i32 numSnowflakes = 480;
-	f32 windIntervalSeconds = 1.5f;
 };
 
 struct SnowflakeInstanceData {
@@ -23,6 +21,7 @@ struct SnowflakeInstanceData {
 
 struct SnowflakeUpdateData {
 	Vector2 velocity;
+	Vector2 pushVelocity;   // Velocity imparted by the pointer; decays over time
 	Vector2 position;
     f32 rotateVelocity = 0.f;
 	f32 rotation = 0;
@@ -33,11 +32,16 @@ struct SnowflakeUpdateData {
 struct SnowflakeParticleRenderer {
 	f32 xMax = 0;
 	f32 yMax = 0;
-	f32 windIntervalSeconds = 1.5;
 	i32 numSnowflakes = 0;
-	f32 timeUntilNextWindSeconds = 0;
-    WindField<100, 100, 10> wind;
 	SnowflakeUpdateData* updateData;
+
+	struct {
+		bool hasPosition = false;   // True once we have received a pointer event
+		bool hasPrevPosition = false;
+		Vector2 position;           // Latest position reported by the pointer
+		Vector2 prevPosition;       // Position at the previous update
+		Vector2 velocity;           // Smoothed pointer velocity in pixels/second
+	} pointer;
 
 	u32 vao;
 	u32 quadVbo;           // Base quad geometry
@@ -60,6 +64,8 @@ struct SnowflakeParticleRenderer {
 
 	void load(SnowflakeLoadParameters params, Renderer2d* renderer);
 	void update(f32 dtSeconds);
+	void updatePointer(f32 dtSeconds);
+	void setPointerPosition(f32 x, f32 y, bool reset = false);
 	void render(Renderer2d* renderer);
 	void unload();
 };

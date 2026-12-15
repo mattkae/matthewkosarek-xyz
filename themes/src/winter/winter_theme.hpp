@@ -13,11 +13,13 @@ public:
     WinterTheme(WebglContext*);
     ~WinterTheme();
 	SnowflakeParticleRenderer spr;
-	
+
 	void load();
 	void update(f32 dtSeconds);
 	void render();
 	void unload();
+
+	void onPointerMove(f32 clientX, f32 clientY, bool isNewPointer);
 private:
     Renderer2d renderer;
 };
